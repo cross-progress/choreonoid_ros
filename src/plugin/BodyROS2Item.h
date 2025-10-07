@@ -15,6 +15,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <geometry_msgs/msg/wrench_stamped.hpp>
@@ -128,7 +129,7 @@ private:
         imuPublishers;
 
     std::shared_ptr<image_transport::ImageTransport> imageTransport;
-    std::vector<image_transport::Publisher> visionSensorPublishers;
+    std::vector<image_transport::CameraPublisher> visionSensorPublishers;
 
     std::vector<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr>
         rangeVisionSensorPublishers;
@@ -164,7 +165,7 @@ private:
         rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr publisher);
     void updateVisionSensor(
         Camera* sensor,
-        image_transport::Publisher publisher);
+        image_transport::CameraPublisher publisher);
     void updateRangeVisionSensor(
         RangeCamera* sensor,
         rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher);

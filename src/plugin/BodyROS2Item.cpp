@@ -10,6 +10,7 @@
 #include <geometry_msgs/msg/wrench_stamped.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -348,7 +349,7 @@ void BodyROS2Item::createSensors(BodyPtr body)
     visionSensorSwitchServers.reserve(visionSensors_.size());
     for (CameraPtr sensor : visionSensors_) {
         std::string name = getROS2Name(sensor->name());
-        auto publisher = imageTransport->advertise(name, 1);
+        auto publisher = imageTransport->advertiseCamera(name, 1);
         visionSensorPublishers.push_back(publisher);
         sensor->sigStateChanged().connect([this, sensor, publisher]() {
             updateVisionSensor(sensor, publisher);
@@ -555,7 +556,7 @@ void BodyROS2Item::updateImu(
 
 void BodyROS2Item::updateVisionSensor(
     Camera* sensor,
-    image_transport::Publisher publisher)
+    image_transport::CameraPublisher publisher)
 {
     if (!sensor->on()) {
         return;
@@ -582,7 +583,42 @@ void BodyROS2Item::updateVisionSensor(
                 &(sensor->image().pixels()[0]),
                 image->step * image->height);
 
-    dispatch(threadPoolForPublishing, [publisher, image]{ publisher.publish(image); });
+    // Create CameraInfo
+    auto cameraInfo = std::make_shared<sensor_msgs::msg::CameraInfo>();
+    cameraInfo->header = image->header;
+    cameraInfo->height = image->height;
+    cameraInfo->width = image->width;
+    cameraInfo->distortion_model = "plumb_bob";
+
+    // Calculate focal length from FOV
+    // fx = fy = (width / 2) / tan(fov / 2)
+    double fov = sensor->fieldOfView();
+    double fx = (image->width / 2.0) / std::tan(fov / 2.0);
+    double fy = fx;
+    double cx = image->width / 2.0 - 0.5;
+    double cy = image->height / 2.0 - 0.5;
+
+    // K: Camera intrinsic matrix
+    cameraInfo->k[0] = fx;  cameraInfo->k[1] = 0.0; cameraInfo->k[2] = cx;
+    cameraInfo->k[3] = 0.0; cameraInfo->k[4] = fy;  cameraInfo->k[5] = cy;
+    cameraInfo->k[6] = 0.0; cameraInfo->k[7] = 0.0; cameraInfo->k[8] = 1.0;
+
+    // D: Distortion parameters (assume no distortion)
+    cameraInfo->d.resize(5, 0.0);
+
+    // R: Rectification matrix (identity for monocular camera)
+    cameraInfo->r[0] = 1.0; cameraInfo->r[1] = 0.0; cameraInfo->r[2] = 0.0;
+    cameraInfo->r[3] = 0.0; cameraInfo->r[4] = 1.0; cameraInfo->r[5] = 0.0;
+    cameraInfo->r[6] = 0.0; cameraInfo->r[7] = 0.0; cameraInfo->r[8] = 1.0;
+
+    // P: Projection matrix
+    cameraInfo->p[0]  = fx;  cameraInfo->p[1]  = 0.0; cameraInfo->p[2]  = cx;  cameraInfo->p[3]  = 0.0;
+    cameraInfo->p[4]  = 0.0; cameraInfo->p[5]  = fy;  cameraInfo->p[6]  = cy;  cameraInfo->p[7]  = 0.0;
+    cameraInfo->p[8]  = 0.0; cameraInfo->p[9]  = 0.0; cameraInfo->p[10] = 1.0; cameraInfo->p[11] = 0.0;
+
+    dispatch(threadPoolForPublishing, [publisher, image, cameraInfo]{
+        publisher.publish(image, cameraInfo);
+    });
 }
 
 
