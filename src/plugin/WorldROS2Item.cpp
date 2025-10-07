@@ -192,8 +192,8 @@ void WorldROS2Item::Impl::onSimulationStep()
     // Publish clock
     if (time >= nextClockPublishingTime) {
         rosgraph_msgs::msg::Clock clock;
-        clock.clock.set__sec(static_cast<int>(time));
-        int nanosec = (time - clock.clock.sec) * 10e6;
+        clock.clock.set__sec(static_cast<int32_t>(time));
+        const auto nanosec = static_cast<uint32_t>((time - static_cast<double>(clock.clock.sec)) * 1e9);
         clock.clock.set__nanosec(nanosec);
         clockPublisher->publish(clock);
         nextClockPublishingTime += clockPublishingInterval;
