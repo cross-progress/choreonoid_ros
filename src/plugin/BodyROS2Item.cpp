@@ -352,10 +352,10 @@ void BodyROS2Item::createSensors(BodyPtr body)
     visionSensorSwitchServers.reserve(visionSensors_.size());
     for (CameraPtr sensor : visionSensors_) {
         std::string baseTopic = getROS2Name(sensor->name());
-        std::string imageTopic = baseTopic + "/image_raw";
+        std::string imageTopic = baseTopic + "/color/image_raw";
         auto imagePublisher = imageTransport->advertise(imageTopic, 1);
         auto infoPublisher = rosNode->create_publisher<sensor_msgs::msg::CameraInfo>(
-            baseTopic + "/camera_info",
+            baseTopic + "/color/camera_info",
             rclcpp::SensorDataQoS());
         visionSensorImagePublishers.push_back(imagePublisher);
         visionSensorInfoPublishers.push_back(infoPublisher);
@@ -379,16 +379,37 @@ void BodyROS2Item::createSensors(BodyPtr body)
 
     rangeVisionSensorPublishers.clear();
     rangeVisionSensorPublishers.reserve(rangeVisionSensors_.size());
+    rangeVisionSensorDepthImagePublishers.clear();
+    rangeVisionSensorDepthImagePublishers.reserve(rangeVisionSensors_.size());
+    rangeVisionSensorDepthInfoPublishers.clear();
+    rangeVisionSensorDepthInfoPublishers.reserve(rangeVisionSensors_.size());
     rangeVisionSensorSwitchServers.clear();
     rangeVisionSensorSwitchServers.reserve(rangeVisionSensors_.size());
     for (auto sensor : rangeVisionSensors_) {
-        std::string name = getROS2Name(sensor->name());
-        auto publisher = rosNode->create_publisher<sensor_msgs::msg::PointCloud2>(
-            name + "/point_cloud", 1);
-        sensor->sigStateChanged().connect([this, sensor, publisher]() {
-            updateRangeVisionSensor(sensor, publisher);
+        std::string baseTopic = getROS2Name(sensor->name());
+
+        // Point cloud publisher: /depth/color/points
+        auto pointCloudPublisher = rosNode->create_publisher<sensor_msgs::msg::PointCloud2>(
+            baseTopic + "/depth/color/points", 1);
+        rangeVisionSensorPublishers.push_back(pointCloudPublisher);
+
+        // Depth image publisher: /depth/image_raw
+        std::string depthImageTopic = baseTopic + "/depth/image_raw";
+        auto depthImagePublisher = imageTransport->advertise(depthImageTopic, 1);
+        rangeVisionSensorDepthImagePublishers.push_back(depthImagePublisher);
+
+        // Depth camera info publisher: /depth/camera_info
+        auto depthInfoPublisher = rosNode->create_publisher<sensor_msgs::msg::CameraInfo>(
+            baseTopic + "/depth/camera_info",
+            rclcpp::SensorDataQoS());
+        rangeVisionSensorDepthInfoPublishers.push_back(depthInfoPublisher);
+
+        sensor->sigStateChanged().connect(
+            [this, sensor, pointCloudPublisher, depthImagePublisher, depthInfoPublisher]() {
+                updateRangeVisionSensor(sensor, pointCloudPublisher,
+                                       depthImagePublisher, depthInfoPublisher);
         });
-        rangeVisionSensorPublishers.push_back(publisher);
+
         // adds a server only for the camera whose type is COLOR_DEPTH or POINT_CLOUD.
         // Without this exception, a new service server may be a duplicate
         // of one added to 'visionSensorSwitchServers'.
@@ -397,7 +418,7 @@ void BodyROS2Item::createSensors(BodyPtr body)
                 = std::bind(&BodyROS2Item::switchDevice, this, _1, _2, sensor);
             rangeVisionSensorSwitchServers.push_back(
                 rosNode->create_service<std_srvs::srv::SetBool>(
-                    name + "/set_enabled", requestCallback));
+                    baseTopic + "/set_enabled", requestCallback));
             RCLCPP_INFO(rosNode->get_logger(),
                         "Create depth camera %s (%f Hz)",
                         sensor->name().c_str(),
@@ -637,7 +658,9 @@ void BodyROS2Item::updateVisionSensor(
 
 void BodyROS2Item::updateRangeVisionSensor(
     RangeCamera* sensor,
-    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher)
+    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pointCloudPublisher,
+    image_transport::Publisher depthImagePublisher,
+    rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr depthInfoPublisher)
 {
     if (!sensor->on()) {
         return;
@@ -728,7 +751,77 @@ void BodyROS2Item::updateRangeVisionSensor(
         dst += pointCloud->point_step;
     }
 
-    dispatch(threadPoolForPublishing, [publisher, pointCloud]{ publisher->publish(*pointCloud); });
+    // Generate depth image (32FC1 format in meters)
+    auto depthImage = std::make_shared<sensor_msgs::msg::Image>();
+    depthImage->header = pointCloud->header;
+    depthImage->height = sensor->resolutionY();
+    depthImage->width = sensor->resolutionX();
+    depthImage->encoding = "32FC1";
+    depthImage->is_bigendian = false;
+    depthImage->step = depthImage->width * sizeof(float);
+    depthImage->data.resize(depthImage->step * depthImage->height);
+
+    float* depthData = reinterpret_cast<float*>(depthImage->data.data());
+    for (size_t j = 0; j < points.size(); ++j) {
+        Vector3f point = points[j];
+
+        // Apply optical frame rotation if set
+        if (Ro) {
+            point = Ro.value().transpose() * point;
+        }
+
+        // Calculate depth as the distance from camera (Z-axis in ROS camera frame)
+        // In Choreonoid: Z-backward, so we use -point.z() as depth
+        // But for proper depth image, we want the actual distance
+        float depth = std::sqrt(point.x() * point.x() +
+                               point.y() * point.y() +
+                               point.z() * point.z());
+        depthData[j] = depth;
+    }
+
+    // Generate depth camera info
+    auto depthCameraInfo = std::make_shared<sensor_msgs::msg::CameraInfo>();
+    depthCameraInfo->header = pointCloud->header;
+    depthCameraInfo->height = depthImage->height;
+    depthCameraInfo->width = depthImage->width;
+    depthCameraInfo->distortion_model = "plumb_bob";
+
+    // Calculate focal length from FOV (assuming sensor has this info)
+    // For RangeCamera, we can estimate from resolution and field of view
+    double fov = sensor->fieldOfView();
+    double fx = (depthImage->width / 2.0) / std::tan(fov / 2.0);
+    double fy = fx;
+    double cx = depthImage->width / 2.0 - 0.5;
+    double cy = depthImage->height / 2.0 - 0.5;
+
+    // K: Camera intrinsic matrix
+    depthCameraInfo->k[0] = fx;  depthCameraInfo->k[1] = 0.0; depthCameraInfo->k[2] = cx;
+    depthCameraInfo->k[3] = 0.0; depthCameraInfo->k[4] = fy;  depthCameraInfo->k[5] = cy;
+    depthCameraInfo->k[6] = 0.0; depthCameraInfo->k[7] = 0.0; depthCameraInfo->k[8] = 1.0;
+
+    // D: Distortion parameters (assume no distortion)
+    depthCameraInfo->d.resize(5, 0.0);
+
+    // R: Rectification matrix (identity for monocular camera)
+    depthCameraInfo->r[0] = 1.0; depthCameraInfo->r[1] = 0.0; depthCameraInfo->r[2] = 0.0;
+    depthCameraInfo->r[3] = 0.0; depthCameraInfo->r[4] = 1.0; depthCameraInfo->r[5] = 0.0;
+    depthCameraInfo->r[6] = 0.0; depthCameraInfo->r[7] = 0.0; depthCameraInfo->r[8] = 1.0;
+
+    // P: Projection matrix
+    depthCameraInfo->p[0]  = fx;  depthCameraInfo->p[1]  = 0.0; depthCameraInfo->p[2]  = cx;  depthCameraInfo->p[3]  = 0.0;
+    depthCameraInfo->p[4]  = 0.0; depthCameraInfo->p[5]  = fy;  depthCameraInfo->p[6]  = cy;  depthCameraInfo->p[7]  = 0.0;
+    depthCameraInfo->p[8]  = 0.0; depthCameraInfo->p[9]  = 0.0; depthCameraInfo->p[10] = 1.0; depthCameraInfo->p[11] = 0.0;
+
+    // Publish all three messages
+    dispatch(threadPoolForPublishing, [pointCloudPublisher, pointCloud,
+                                       depthImagePublisher, depthImage,
+                                       depthInfoPublisher, depthCameraInfo]{
+        pointCloudPublisher->publish(*pointCloud);
+        depthImagePublisher.publish(depthImage);
+        if (depthInfoPublisher) {
+            depthInfoPublisher->publish(*depthCameraInfo);
+        }
+    });
 }
 
 

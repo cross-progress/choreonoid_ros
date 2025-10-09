@@ -136,6 +136,10 @@ private:
 
     std::vector<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr>
         rangeVisionSensorPublishers;
+    std::vector<image_transport::Publisher>
+        rangeVisionSensorDepthImagePublishers;
+    std::vector<rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr>
+        rangeVisionSensorDepthInfoPublishers;
     std::vector<rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr>
         rangeSensorPublishers;
     std::vector<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr>
@@ -172,7 +176,9 @@ private:
         rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr infoPublisher);
     void updateRangeVisionSensor(
         RangeCamera* sensor,
-        rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher);
+        rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pointCloudPublisher,
+        image_transport::Publisher depthImagePublisher,
+        rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr depthInfoPublisher);
     void updateRangeSensor(
         RangeSensor* sensor,
         rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr publisher);
