@@ -14,6 +14,7 @@
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <rclcpp/qos.hpp>
 
 #include <type_traits>
 
@@ -343,16 +344,24 @@ void BodyROS2Item::createSensors(BodyPtr body)
                     sensor->name().c_str());
     }
 
-    visionSensorPublishers.clear();
-    visionSensorPublishers.reserve(visionSensors_.size());
+    visionSensorImagePublishers.clear();
+    visionSensorImagePublishers.reserve(visionSensors_.size());
+    visionSensorInfoPublishers.clear();
+    visionSensorInfoPublishers.reserve(visionSensors_.size());
     visionSensorSwitchServers.clear();
     visionSensorSwitchServers.reserve(visionSensors_.size());
     for (CameraPtr sensor : visionSensors_) {
-        std::string name = getROS2Name(sensor->name());
-        auto publisher = imageTransport->advertiseCamera(name, 1);
-        visionSensorPublishers.push_back(publisher);
-        sensor->sigStateChanged().connect([this, sensor, publisher]() {
-            updateVisionSensor(sensor, publisher);
+        std::string baseTopic = getROS2Name(sensor->name());
+        std::string imageTopic = baseTopic + "/image_raw";
+        auto imagePublisher = imageTransport->advertise(imageTopic, 1);
+        auto infoPublisher = rosNode->create_publisher<sensor_msgs::msg::CameraInfo>(
+            baseTopic + "/camera_info",
+            rclcpp::SensorDataQoS());
+        visionSensorImagePublishers.push_back(imagePublisher);
+        visionSensorInfoPublishers.push_back(infoPublisher);
+        sensor->sigStateChanged().connect(
+            [this, sensor, imagePublisher, infoPublisher]() {
+                updateVisionSensor(sensor, imagePublisher, infoPublisher);
         });
         SetBoolCallback requestCallback = std::bind(&BodyROS2Item::switchDevice,
                                                     this,
@@ -360,7 +369,7 @@ void BodyROS2Item::createSensors(BodyPtr body)
                                                     _2,
                                                     sensor);
         visionSensorSwitchServers.push_back(
-            rosNode->create_service<std_srvs::srv::SetBool>(name + "/set_enabled",
+            rosNode->create_service<std_srvs::srv::SetBool>(baseTopic + "/set_enabled",
                                                           requestCallback));
         RCLCPP_INFO(rosNode->get_logger(),
                     "Create RGB camera %s (%f Hz)",
@@ -556,7 +565,8 @@ void BodyROS2Item::updateImu(
 
 void BodyROS2Item::updateVisionSensor(
     Camera* sensor,
-    image_transport::CameraPublisher publisher)
+    image_transport::Publisher imagePublisher,
+    rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr infoPublisher)
 {
     if (!sensor->on()) {
         return;
@@ -616,8 +626,11 @@ void BodyROS2Item::updateVisionSensor(
     cameraInfo->p[4]  = 0.0; cameraInfo->p[5]  = fy;  cameraInfo->p[6]  = cy;  cameraInfo->p[7]  = 0.0;
     cameraInfo->p[8]  = 0.0; cameraInfo->p[9]  = 0.0; cameraInfo->p[10] = 1.0; cameraInfo->p[11] = 0.0;
 
-    dispatch(threadPoolForPublishing, [publisher, image, cameraInfo]{
-        publisher.publish(image, cameraInfo);
+    dispatch(threadPoolForPublishing, [imagePublisher, infoPublisher, image, cameraInfo]{
+        imagePublisher.publish(image);
+        if (infoPublisher) {
+            infoPublisher->publish(*cameraInfo);
+        }
     });
 }
 

@@ -129,7 +129,10 @@ private:
         imuPublishers;
 
     std::shared_ptr<image_transport::ImageTransport> imageTransport;
-    std::vector<image_transport::CameraPublisher> visionSensorPublishers;
+    std::vector<image_transport::Publisher> visionSensorImagePublishers;
+    std::vector<
+        rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr>
+        visionSensorInfoPublishers;
 
     std::vector<rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr>
         rangeVisionSensorPublishers;
@@ -165,7 +168,8 @@ private:
         rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr publisher);
     void updateVisionSensor(
         Camera* sensor,
-        image_transport::CameraPublisher publisher);
+        image_transport::Publisher imagePublisher,
+        rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr infoPublisher);
     void updateRangeVisionSensor(
         RangeCamera* sensor,
         rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr publisher);
