@@ -674,7 +674,7 @@ void BodyROS2Item::updateRangeVisionSensor(
     pointCloud->is_bigendian = false;
     pointCloud->is_dense = false;
     if (sensor->imageType() == cnoid::Camera::COLOR_IMAGE) {
-        pointCloud->fields.resize(6);
+        pointCloud->fields.resize(4);
         pointCloud->fields[3].name = "rgb";
         pointCloud->fields[3].offset = 12;
         pointCloud->fields[3].count = 1;
@@ -698,18 +698,20 @@ void BodyROS2Item::updateRangeVisionSensor(
         pointCloud->fields.resize(3);
         pointCloud->point_step = 12;
     }
+    pointCloud->row_step = pointCloud->point_step * pointCloud->width;
+
     pointCloud->fields[0].name = "x";
     pointCloud->fields[0].offset = 0;
     pointCloud->fields[0].datatype = sensor_msgs::msg::PointField::FLOAT32;
-    pointCloud->fields[0].count = 4;
+    pointCloud->fields[0].count = 1;
     pointCloud->fields[1].name = "y";
     pointCloud->fields[1].offset = 4;
     pointCloud->fields[1].datatype = sensor_msgs::msg::PointField::FLOAT32;
-    pointCloud->fields[1].count = 4;
+    pointCloud->fields[1].count = 1;
     pointCloud->fields[2].name = "z";
     pointCloud->fields[2].offset = 8;
     pointCloud->fields[2].datatype = sensor_msgs::msg::PointField::FLOAT32;
-    pointCloud->fields[2].count = 4;
+    pointCloud->fields[2].count = 1;
     const std::vector<Vector3f> &points = sensor->constPoints();
     const unsigned char *pixels = sensor->constImage().pixels();
     pointCloud->data.resize(pointCloud->width * pointCloud->height * pointCloud->point_step);
